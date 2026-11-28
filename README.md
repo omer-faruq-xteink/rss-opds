@@ -48,7 +48,7 @@ Small clients that cannot read OPDS or EPUB, such as the Xteink X4 Pro mini apps
 | `/api/list?kind=unread\|starred\|all&page=N&n=M` | Article list: `{title, page, has_more, items:[{id, title, feed, feed_id, date, read, starred, tag_line, excerpt}]}` (excerpt: up to 400 characters of plain text) |
 | `/api/list?kind=category\|feed&id=<id>` | Same for one category or subscription (`&read=all` includes read ones) |
 | `/api/list?kind=search&q=word` | Keyword search |
-| `/api/categories`, `/api/feeds` | `{items:[{id, name, unread, ...}]}` |
+| `/api/categories`, `/api/feeds` | `{items:[{id, name, unread, ...}]}`; a category also has `depth` and `feed_ids` (its feeds and its subcategories') |
 | `/api/article/<id>?max=<chars>&mark=1` | One article as plain text: `{id, title, feed, author, date, url, source, text}`; `mark=1` marks it read |
 | `/api/mark/<id>?read=0\|1` | Mark read / unread |
 | `/api/star/<id>?on=0\|1&feed=<feed_id>` | Star / unstar (`feed_id` comes with each list item) |

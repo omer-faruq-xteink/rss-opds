@@ -27,7 +27,7 @@ const entries = Array.from({ length: 25 }, (_, i) => ({
 const calls = [];
 const cf = {
   async entries(q) { calls.push(['entries', q]); const off = q.offset || 0; return { name: 'Mock', entries: entries.slice(off, off + q.limit), hasMore: off + q.limit < entries.length }; },
-  async getRoot() { return { children: [{ id: 1, name: 'Tech', feeds: [{ id: 10, name: 'A', unread: 3 }, { id: 11, name: 'B', unread: 0 }], children: [] }], feeds: [] }; },
+  async getRoot() { return { children: [{ id: 1, name: 'Tech', feeds: [{ id: 10, name: 'A', unread: 3 }, { id: 11, name: 'B', unread: 0 }], children: [{ id: 2, name: 'Phones', feeds: [{ id: 12, name: 'C', unread: 0 }], children: [] }] }], feeds: [] }; },
   async getEntry(id) { const e = entries.find((x) => x.id === id); return e ? { ...e, date: new Date(e.date) } : null; },
   async findEntryByScan() { return null; },
   async markRead(id, read) { calls.push(['mark', id, read]); },
@@ -50,6 +50,7 @@ check('feed list', calls[1][1].kind === 'feed' && calls[1][1].id === '10' && cal
 check('bad kind', (await call('/api/list', '?kind=feed&id=x')).status === 400);
 r = await (await call('/api/categories')).json();
 check('categories', r.items[0].name === 'Tech' && r.items[0].unread === 3 && r.items[0].feeds === 2);
+check('category feed ids, subcategories too', JSON.stringify(r.items[0].feed_ids) === '["10","11","12"]' && JSON.stringify(r.items[1].feed_ids) === '["12"]' && r.items[1].depth === 1, JSON.stringify(r.items));
 r = await (await call('/api/feeds')).json();
 check('feeds sorted by unread', r.items[0].name === 'A' && r.items[1].name === 'B');
 r = await (await call('/api/article/103', '?max=600')).json();

@@ -3,7 +3,7 @@
 // the catalog; every response is a compact JSON object, articles come as plain text.
 //
 //   /api/list?kind=unread|all|starred|category|feed|tag&id=<id>&page=N&n=M   article list (tag: id is the tag name)
-//   /api/categories                                                      categories with unread counts
+//   /api/categories                                                      categories with unread counts and feed_ids
 //   /api/feeds                                                           subscriptions with unread counts
 //   /api/article/<id>?max=<chars>&mark=1&images=1                        one article as text (images: see below)
 //   /api/mark/<id>?read=0|1                                              mark read / unread
@@ -207,6 +207,8 @@ async function handleApiInner({ path, url, cf, c, env, ctx, request, accounts, a
     const root = await cf.getRoot();
     const items = [];
     if (path === '/api/categories') {
+      // feed_ids: every feed in the category and its subcategories, so a client can take N per feed
+      const allIds = (cat) => [...(cat.feeds || []).map((f) => String(f.id)), ...(cat.children || []).flatMap(allIds)];
       const walk = (cat, depth) => {
         for (const child of cat.children || []) {
           const feeds = child.feeds || [];
@@ -216,6 +218,7 @@ async function handleApiInner({ path, url, cf, c, env, ctx, request, accounts, a
             depth,
             feeds: feeds.length,
             unread: feeds.reduce((s, f) => s + (f.unread || 0), 0),
+            feed_ids: allIds(child),
           });
           walk(child, depth + 1);
         }
