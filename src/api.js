@@ -5,14 +5,14 @@
 //   /api/list?kind=unread|all|starred|category|feed|tag&id=<id>&page=N&n=M   article list (tag: id is the tag name)
 //   /api/categories                                                      categories with unread counts and feed_ids
 //   /api/feeds                                                           subscriptions with unread counts
-//   /api/article/<id>?max=<chars>&mark=1&images=1                        one article as text (images: see below)
+//   /api/article/<id>?max=<chars>&mark=1&images=1&links=1                one article as text (images, links: see below)
 //   /api/mark/<id>?read=0|1                                              mark read / unread
 //   /api/star/<id>?on=0|1&feed=<feed_id>                                 star / unstar
 //   /api/tags                                                            tag names, and whether they can be edited
 //   /api/tag/<id>?tags=a,b                                               replace an article's tags (needs user + password)
-//   /api/read?url=<page>&max=<chars>&images=1                            any web page as text, through the full-text chain
+//   /api/read?url=<page>&max=<chars>&images=1&links=1                    any web page as text, through the full-text chain
 //   /api/feed?url=<feed>&n=M                                             a feed's newest items (no CommaFeed needed)
-//   /api/feed?url=<feed>&id=<item id>&max=<chars>&images=1               one item of that feed as text
+//   /api/feed?url=<feed>&id=<item id>&max=<chars>&images=1&links=1       one item of that feed as text
 //   /api                                                                 title, accounts [{id, label}], switches
 // Every call takes ?acct=<id> to use another CommaFeed account (default: the first).
 // Lists, categories and feeds also carry "accounts", so a client stays current without asking /api.
@@ -31,6 +31,7 @@ const FEED_EXCERPT_CHARS = 300;
 const FEED_MAX_BYTES = 8 * 1024 * 1024;
 const FEED_ACCEPT = 'application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5';
 const TINY_IMAGE = 80;          // px; images no larger than this in both directions are left out
+const MAX_LINKS = 100;          // links kept per article (links=1)
 
 /**
  * HTML -> plain text with light markers a small renderer can style: paragraphs are separated
@@ -96,11 +97,47 @@ function accountList(accounts) {
   return (accounts || []).map((a) => ({ id: String(a.n), label: a.label }));
 }
 
+// ?links=1: each http(s) link's text is followed by "[[url:N]]", described in links[] ({t, u}, N
+// 1-based); in-page anchors, mailto:, javascript: and links without text (an image only) are left
+// as plain text, and at most MAX_LINKS are kept. Without the flag the text has no markers, so
+// apps that do not know them never see them.
+// a link around blocks (a card: heading and text) gets its mark after its last text, not after them
+const BLOCK_CLOSE = /((?:\s*<\/(?:p|div|li|h[1-6]|blockquote|pre|tr|figure|figcaption|dd|dt|section|article|header|footer|table)\s*>)+\s*)$/i;
+
+function markLinks(html, pageUrl, links) {
+  // what htmlToText drops anyway goes first, so its links neither count nor swallow a real one
+  html = html.replace(/<(script|style|svg|iframe|noscript|template)[\s\S]*?<\/\1\s*>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
+  return html.replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (all, attrs, inner) => {
+    if (links.length >= MAX_LINKS) return inner;
+    const m = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    const href = m ? decodeEntities(m[1] ?? m[2] ?? m[3] ?? '').trim() : '';
+    if (!href || href.startsWith('#')) return inner;
+    let u;
+    try { u = new URL(href, pageUrl || undefined); } catch { return inner; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return inner;
+    const t = htmlToText(inner, 300).replace(/\s+/g, ' ').replace(/(^|\s)[#>•] /g, ' ').trim();
+    if (!t) return inner;
+    links.push({ t, u: u.href });
+    const mark = `[[url:${links.length}]]`;
+    const tail = BLOCK_CLOSE.exec(inner);
+    return tail ? inner.slice(0, tail.index) + mark + tail[1] : inner + mark;
+  });
+}
+
 // ?images=1: each image becomes a "[[img:N]]" paragraph in the text, described in images[]
 // ({n, w, h, src}): src is a resizer URL the device fetches itself (the resizer refuses
 // Workers), which returns a greyscale JPEG of exactly w x h (see images.js).
-async function textAndImages(html, pageUrl, max, withImages, ctx) {
-  if (!withImages) return { text: htmlToText(html, max) };
+async function textImagesLinks(html, pageUrl, max, want, ctx) {
+  const links = want.links ? [] : null;
+  if (links) html = markLinks(String(html || ''), pageUrl, links);
+  const done = (r) => {
+    if (!links) return r;
+    // a marker cut at the end of the text goes, and so do the links whose marker went with it
+    r.text = r.text.replace(/\[\[[a-z]*:?\d*\]?(…?)$/, '$1');
+    while (links.length && !r.text.includes(`[[url:${links.length}]]`)) links.pop();
+    return { ...r, links };
+  };
+  if (!want.images) return done({ text: htmlToText(html, max) });
   const found = collectImages(html, pageUrl);
   let marked = '';
   let last = 0;
@@ -121,7 +158,12 @@ async function textAndImages(html, pageUrl, max, withImages, ctx) {
     const d = deviceImage(im.src, size);
     images.push({ n: im.n, w: d.w, h: d.h, src: d.url, ...(im.alt ? { alt: im.alt } : {}) });
   });
-  return { text, images };
+  return done({ text, images });
+}
+
+// the text options a request asks for
+function want(url) {
+  return { images: url.searchParams.get('images') === '1', links: url.searchParams.get('links') === '1' };
 }
 
 function json(obj, status = 200) {
@@ -255,7 +297,7 @@ async function handleApiInner({ path, url, cf, c, env, ctx, request, accounts, a
     if (wantMark && request.method === 'GET') {
       ctx.waitUntil(cf.markRead(id).catch((e) => console.error('markRead failed', e && e.message)));
     }
-    const { text, images } = await textAndImages(html, entry.url, max, url.searchParams.get('images') === '1', ctx);
+    const { text, images, links } = await textImagesLinks(html, entry.url, max, want(url), ctx);
     return json({
       id: String(id),
       title: entry.title || '(untitled)',
@@ -266,6 +308,7 @@ async function handleApiInner({ path, url, cf, c, env, ctx, request, accounts, a
       source,
       text,
       ...(images ? { images } : {}),
+      ...(links ? { links } : {}),
     });
   }
 
@@ -302,8 +345,8 @@ async function handleApiInner({ path, url, cf, c, env, ctx, request, accounts, a
         if (full) { html = full.html; source = full.source; }
       }
       const max = clampInt(url.searchParams.get('max'), TEXT_DEFAULT, 500, TEXT_MAX);
-      const { text, images } = await textAndImages(html, it.link || target, max, url.searchParams.get('images') === '1', ctx);
-      return json({ id, title: it.title || '(untitled)', feed: feed.title, url: it.link || '', source, text, ...(images ? { images } : {}) });
+      const { text, images, links } = await textImagesLinks(html, it.link || target, max, want(url), ctx);
+      return json({ id, title: it.title || '(untitled)', feed: feed.title, url: it.link || '', source, text, ...(images ? { images } : {}), ...(links ? { links } : {}) });
     }
     const n = clampInt(url.searchParams.get('n'), LIST_DEFAULT, 1, LIST_MAX);
     // newest first; items without a date keep their place after the dated ones
@@ -331,8 +374,8 @@ async function handleApiInner({ path, url, cf, c, env, ctx, request, accounts, a
     const cache = typeof caches !== 'undefined' ? caches.default : null;
     const full = await extractFullText(env, c.chain, { url: target, title: url.searchParams.get('title') || '' }, { cache, waitUntil: (p) => ctx.waitUntil(p) });
     if (!full) return json({ error: 'no text found', url: target }, 404);
-    const { text, images } = await textAndImages(full.html, target, max, url.searchParams.get('images') === '1', ctx);
-    return json({ url: target, source: full.source, text, ...(images ? { images } : {}) });
+    const { text, images, links } = await textImagesLinks(full.html, target, max, want(url), ctx);
+    return json({ url: target, source: full.source, text, ...(images ? { images } : {}), ...(links ? { links } : {}) });
   }
 
   if ((m = /^\/api\/mark\/(\d+)$/.exec(path))) {

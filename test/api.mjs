@@ -130,6 +130,21 @@ globalThis.fetch = async (u, init) => {
   }
   const body = JSON.parse(init.body);
   asked.push(body.url);
+  if (body.url.endsWith('/links')) {
+    const many = Array.from({ length: 120 }, (_, i) => `<a href="/m${i}">m${i}</a>`).join(' ');
+    const html = '<p>A new <a href="/x">report</a> is out. <a href="mailto:a@b.c">mail</a> <a href="#top">top</a> <a href="javascript:void(0)">js</a> '
+      + '<a href="/y"><img src="/logo.png"></a> <a href="https://other.example/z?q=1&amp;r=2">other <b>site</b></a>.</p><p><img src="/pic.png"></p><p>' + many + '</p>';
+    return new Response(JSON.stringify({ html }), { headers: { 'content-type': 'application/json' } });
+  }
+  if (body.url.endsWith('/tricky')) {
+    const html = '<!-- <a href="/old">hidden</a> --><script>var a = \'<a href="/js">x</a>\';</script><noscript><a href="/ns">ns</a></noscript>'
+      + '<p>Real <a data-href="/track" href="/real">one</a> and <A HREF="/up">upper</A>.</p>'
+      + '<a href="/card"><h2>Card title</h2><p>Card text</p></a><p>After.</p>';
+    return new Response(JSON.stringify({ html }), { headers: { 'content-type': 'application/json' } });
+  }
+  if (body.url.endsWith('/cut')) {
+    return new Response(JSON.stringify({ html: '<p>' + 'word '.repeat(110) + '<a href="/c">tail link</a> end</p>' }), { headers: { 'content-type': 'application/json' } });
+  }
   const html = body.url.endsWith('/empty') ? '' : '<h2>Story</h2><p>' + 'Full text here. '.repeat(30) + '</p><p><img src="/pic.png" alt="A chart"></p><p>After.</p>';
   return new Response(JSON.stringify({ html }), { headers: { 'content-type': 'application/json' } });
 };
@@ -141,6 +156,22 @@ check('read without images: no markers', !r.text.includes('[[img') && r.images =
 r = await (await readCall('?url=https://news.example/b&images=1')).json();
 check('read with images', r.text.includes('[[img:1]]') && r.text.endsWith('After.') && r.images.length === 1 && r.images[0].w === 456 && r.images[0].h === 304
   && r.images[0].src.includes(encodeURIComponent('https://news.example/pic.png')) && r.images[0].alt === 'A chart', JSON.stringify(r).slice(-300));
+r = await (await readCall('?url=https://news.example/links&links=1&max=60000')).json();
+check('links: marker after the link text', r.text.includes('A new report[[url:1]] is out.') && r.links[0].u === 'https://news.example/x' && r.links[0].t === 'report', JSON.stringify(r).slice(0, 300));
+check('links: mailto, #, javascript and image-only links dropped', !r.links.some((l) => /^(mailto|javascript)|#top|\/y$/.test(l.u)) && !/mail\[\[|top\[\[|js\[\[/.test(r.text), JSON.stringify(r.links.slice(0, 4)));
+check('links: absolute and entities decoded', r.links[1].u === 'https://other.example/z?q=1&r=2' && r.links[1].t === 'other site' && r.text.includes('other site[[url:2]]'), JSON.stringify(r.links[1]));
+check('links: at most 100', r.links.length === 100 && r.text.includes('[[url:100]]') && !r.text.includes('[[url:101]]'), String(r.links.length));
+check('links: no images unless asked', !r.text.includes('[[img') && r.images === undefined);
+r = await (await readCall('?url=https://news.example/links&links=1&images=1')).json();
+check('links with images', r.text.includes('[[img:') && r.text.includes('report[[url:1]]') && r.images.length >= 1, JSON.stringify(r).slice(0, 300));
+r = await (await readCall('?url=https://news.example/links')).json();
+check('without links=1: no markers, no links key', !r.text.includes('[[url') && r.links === undefined && r.text.includes('A new report is out.'), JSON.stringify(r).slice(0, 200));
+r = await (await readCall('?url=https://news.example/tricky&links=1')).json();
+check('links: none from comments, scripts or noscript', !r.links.some((l) => /\/(old|js|ns)$/.test(l.u)), JSON.stringify(r.links));
+check('links: href, not data-href; uppercase tags', r.links[0].u === 'https://news.example/real' && r.text.includes('Real one[[url:1]] and upper[[url:2]].') && r.links[1].u === 'https://news.example/up', JSON.stringify(r));
+check('links: a link around blocks marks its last text', r.text.includes('Card text[[url:3]]') && !/\n\[\[url/.test(r.text) && r.links[2].t === 'Card title Card text', JSON.stringify(r));
+r = await (await readCall('?url=https://news.example/cut&links=1&max=556')).json();
+check('links: a cut marker leaves no fragment', !/\[\[?u?r?l?:?\d*\]?$/.test(r.text) && !r.text.includes('[[url') && (r.links || []).length === 0, JSON.stringify(r).slice(-120));
 check('read finds nothing', (await readCall('?url=https://news.example/empty')).status === 404);
 globalThis.fetch = realFetch;
 c.chain = [];
