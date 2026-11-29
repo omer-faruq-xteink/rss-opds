@@ -56,6 +56,7 @@ Small clients that cannot read OPDS or EPUB, such as the Xteink X4 Pro mini apps
 | `/api/list?kind=tag&id=<tag>` | Articles with that tag (read and unread); list items carry their tags as `tag_line` (comma-separated, empty when none) |
 | `/api/tag/<id>?tags=a,b` | Replace an article's tags. Needs `COMMAFEED_USER` + `COMMAFEED_PASSWORD`: CommaFeed takes the API key only for reading, so with a key this answers 501 (`editable` and `tag_edit` in `/api` say so) |
 | `/api/article/<id>?images=1` | Also images: each one is a `[[img:N]]` paragraph in `text`, described in `images: [{n, w, h, src}]`; `src` returns a greyscale JPEG of exactly `w`×`h` (at most 456 px wide) |
+| `/api/article/<id>?links=1` (also `/api/read`, `/api/feed?id=`) | Also links: each http(s) link's text is followed by `[[url:N]]` in `text`, described in `links: [{t, u}]` (at most 100; in-page anchors, `mailto:`, `javascript:` and image-only links are left out). Without `links=1` the text has no markers, so older clients see it as before |
 | `/api/read?url=<address>&max=<chars>&images=1` | Any web page as plain text through the full-text chain (`{url, source, text}`; `images=1` adds `images` as for articles), for apps that list links from elsewhere (Hacker News); 501 without a chain, 404 when nothing is found |
 | `/api/feed?url=<feed>&n=M` | A feed's newest items, for feeds too large for the reader to fetch itself (it keeps 128 KB of an answer): `{title, link, total, items:[{id, title, link, date, excerpt, has_content}]}` (`date` in Unix seconds). Needs no CommaFeed account |
 | `/api/feed?url=<feed>&id=<item id>&max=<chars>&images=1` | One item of that feed as text (`{id, title, feed, url, source, text}`); with `?full=1` and a chain, the full text of its page |
@@ -122,6 +123,30 @@ Open `/health` in a browser: it should print `ok`. Opening `/opds` asks for the 
 1. Fork this repository on GitHub.
 2. In the dashboard choose **Workers & Pages → Create → Import a repository** and pick the fork. The deploy command is `npx wrangler deploy` (the default).
 3. After the Worker exists, add the **secrets** under **Settings → Variables and Secrets**: `COMMAFEED_API_KEY`, `OPDS_USER`, `OPDS_PASS`, plus any optional ones (`INSTAPARSER_TOKEN`, `DIFFBOT_TOKEN`, `INSTAPAPER_TOKEN`, `YANDEX_PUBLIC_URL`). Save and redeploy.
+
+### Updating an existing deployment
+
+New versions of the Xteink mini apps sometimes need a newer Worker (for example the `[URL]` link marks
+of RSS 1.8.0 and Hacker News 1.7.0 come from `links=1`, added in November 2026). Updating replaces only
+the code: your secrets stay, and so do your catalog address and the reader's settings.
+
+**Deployed from the command line (3A):** in the folder you cloned,
+
+```bash
+git pull
+npm install
+npx wrangler deploy
+```
+
+If you changed `wrangler.toml` (your own `[vars]`), `git pull` keeps your changes when they do not touch
+the same lines; otherwise run `git stash`, `git pull`, `git stash pop` and resolve the file by hand.
+
+**Deployed from the dashboard (3B):** open your fork on GitHub and choose **Sync fork → Update branch**.
+Cloudflare builds and deploys the new commit by itself (watch it under the Worker's **Deployments**);
+if nothing happens, start a deploy there.
+
+Either way, a variable set only in the dashboard is replaced by `wrangler.toml` on every deploy: keep
+your settings in `wrangler.toml` or as secrets. Afterwards `/health` still prints `ok`.
 
 ### 4. Add the catalog to your reader
 

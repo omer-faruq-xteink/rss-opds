@@ -81,6 +81,31 @@ Tarayıcıda `/health` yolunu açınca `ok` görmelisiniz; `/opds` yolunu açın
 2. Cloudflare panelinde **Workers & Pages → Create → Import a repository** ile fork'u seçin. Build ayarlarında deploy komutu `npx wrangler deploy` olmalı (varsayılan).
 3. Worker oluştuktan sonra **Settings → Variables and Secrets** altında **secret**'ları ekleyin: `COMMAFEED_API_KEY`, `OPDS_USER`, `OPDS_PASS` ve isteğe bağlı olanlar (`INSTAPARSER_TOKEN`, `DIFFBOT_TOKEN`, `INSTAPAPER_TOKEN`, `YANDEX_PUBLIC_URL`). Kaydedip tekrar deploy edin.
 
+### Mevcut kurulumu güncelleme
+
+Xteink uygulamalarının yeni sürümleri bazen daha yeni bir Worker ister (örneğin RSS 1.8.0 ve Hacker
+News 1.7.0'daki `[URL]` link işaretleri Kasım 2026'da eklenen `links=1` ile gelir). Güncelleme yalnızca
+kodu değiştirir: secret'larınız, katalog adresiniz ve okuyucudaki ayarlar olduğu gibi kalır.
+
+**Komut satırıyla kurduysanız (3A):** klonladığınız klasörde
+
+```bash
+git pull
+npm install
+npx wrangler deploy
+```
+
+`wrangler.toml` dosyasını değiştirdiyseniz (kendi `[vars]` ayarlarınız), `git pull` aynı satırlara
+dokunmayan değişikliklerinizi korur; çakışırsa `git stash`, `git pull`, `git stash pop` yapıp dosyayı elle
+düzeltin.
+
+**Cloudflare panelinden kurduysanız (3B):** GitHub'da fork'unuzu açıp **Sync fork → Update branch**
+deyin. Cloudflare yeni commit'i kendisi derleyip yayınlar (Worker'ın **Deployments** bölümünden
+izleyebilirsiniz); bir şey olmazsa oradan deploy başlatın.
+
+Her iki durumda da yalnızca panelde ayarlanmış bir değişken her deploy'da `wrangler.toml`'daki değerle
+değişir: ayarlarınızı `wrangler.toml`'da ya da secret olarak tutun. Sonrasında `/health` yine `ok` yazar.
+
 ### 4. E-okuyucuya ekleme
 
 **Xteink X4 / X4 Pro (stok yazılım, "XT Licorice" ve sonrası):**
