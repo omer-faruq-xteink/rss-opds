@@ -173,6 +173,53 @@ check('links: a link around blocks marks its last text', r.text.includes('Card t
 r = await (await readCall('?url=https://news.example/cut&links=1&max=556')).json();
 check('links: a cut marker leaves no fragment', !/\[\[?u?r?l?:?\d*\]?$/.test(r.text) && !r.text.includes('[[url') && (r.links || []).length === 0, JSON.stringify(r).slice(-120));
 check('read finds nothing', (await readCall('?url=https://news.example/empty')).status === 404);
+
+// linklist=1: a page whose text is short or missing (a home page, a list) also gives its links as a list
+const pageFetches = [];
+const fetchArticle = globalThis.fetch;
+globalThis.fetch = async (u, init = {}) => {
+  if (!init.body) {                                        // the page itself, fetched for its links
+    pageFetches.push(String(u));
+    if (String(u).includes('/blocked')) return new Response('no', { status: 403 });
+    const nav = '<nav><a href="/">Home</a> <a href="/news">News</a> <a href="/news">News again</a></nav>';
+    const list = Array.from({ length: String(u).includes('/many') ? 200 : 100 }, (_, i) => `<li><a href="/post/${i}">Post number ${i}</a></li>`).join('');
+    return new Response(`<html><head><script>var x = '<a href="/js">js</a>';</script></head><body>${nav}`
+      + `<a href="https://ads.example/x">An ad</a> <a href="mailto:a@b.c">mail</a> <a href="#top">top</a> <a href="javascript:void(0)">js</a>`
+      + `<a href="/logo"><img src="/l.png"></a> <a href="https://www.news.example/about">About &amp; us</a> <a href="${String(u)}">this page</a><ul>${list}</ul></body></html>`,
+    { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  }
+  const body = JSON.parse(init.body);
+  if (body.url.includes('/home') || body.url.includes('/blocked') || body.url.includes('/many')) {
+    return new Response(JSON.stringify({ html: '<p>' + 'Welcome to the site. '.repeat(10) + '</p>' }), { headers: { 'content-type': 'application/json' } });
+  }
+  if (body.url.includes('/long')) return new Response(JSON.stringify({ html: '<h2>Story</h2><p>' + 'Full text here. '.repeat(200) + '</p>' }), { headers: { 'content-type': 'application/json' } });
+  if (body.url.includes('/bare')) return new Response(JSON.stringify({ html: '' }), { headers: { 'content-type': 'application/json' } });
+  return fetchArticle(u, init);
+};
+r = await (await readCall('?url=https://news.example/home&linklist=1')).json();
+check('linklist: short text gives the page links', Array.isArray(r.linklist) && r.text.startsWith('Welcome to the site.') && pageFetches.at(-1) === 'https://news.example/home', JSON.stringify(r).slice(0, 300));
+const lu = (r.linklist || []).map((l) => l.u);
+check('linklist: the same site first, others after', lu.indexOf('https://ads.example/x') > lu.indexOf('https://news.example/post/0') && lu[0].startsWith('https://news.example/'), lu.slice(0, 5).join(' '));
+check('linklist: www. counts as the same site', lu.indexOf('https://www.news.example/about') < lu.indexOf('https://ads.example/x') && r.linklist.find((l) => l.u === 'https://www.news.example/about').t === 'About & us');
+check('linklist: no repeats, #, mailto, javascript, image-only, scripts or the page itself',
+  lu.filter((u) => u === 'https://news.example/news').length === 1 && !lu.some((u) => /^(mailto|javascript)|#top|\/logo$|\/js$/.test(u)) && !lu.includes('https://news.example/home'), lu.slice(0, 8).join(' '));
+check('linklist: under the cap, the other sites come too', lu.includes('https://ads.example/x'), lu.slice(-3).join(' '));
+r = await (await readCall('?url=https://news.example/many&linklist=1')).json();
+check('linklist: at most 150', (r.linklist || []).length === 150, String((r.linklist || []).length));
+let n0 = pageFetches.length;
+r = await (await readCall('?url=https://news.example/long&linklist=1&max=60000')).json();
+check('linklist: a long article gives no list and the page is not fetched', r.linklist === undefined && pageFetches.length === n0 && r.text.startsWith('# Story'), JSON.stringify(r).slice(0, 120));
+n0 = pageFetches.length;
+r = await (await readCall('?url=https://news.example/long&linklist=always&max=60000')).json();
+check('linklist=always: a long article gives its links too', Array.isArray(r.linklist) && r.linklist.length > 10 && pageFetches.length === n0 + 1 && r.text.startsWith('# Story'), JSON.stringify(r).slice(0, 120));
+r = await readCall('?url=https://news.example/bare&linklist=1');
+const rb = await r.json();
+check('linklist: no text at all still gives the links', r.status === 200 && rb.text === '' && rb.source === 'links' && (rb.linklist || []).length > 10, JSON.stringify(rb).slice(0, 160));
+check('linklist: without it, no text is still 404', (await readCall('?url=https://news.example/bare')).status === 404);
+r = await (await readCall('?url=https://news.example/home')).json();
+check('linklist: not asked, no key', r.linklist === undefined && r.text.startsWith('Welcome to the site.'));
+r = await (await readCall('?url=https://news.example/blocked&linklist=1')).json();
+check('linklist: the page refuses: the text alone', r.text.startsWith('Welcome to the site.') && r.linklist === undefined, JSON.stringify(r));
 globalThis.fetch = realFetch;
 c.chain = [];
 

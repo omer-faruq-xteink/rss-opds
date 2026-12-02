@@ -10,7 +10,9 @@
 //   /api/star/<id>?on=0|1&feed=<feed_id>                                 star / unstar
 //   /api/tags                                                            tag names, and whether they can be edited
 //   /api/tag/<id>?tags=a,b                                               replace an article's tags (needs user + password)
-//   /api/read?url=<page>&max=<chars>&images=1&links=1                    any web page as text, through the full-text chain
+//   /api/read?url=<page>&max=<chars>&images=1&links=1&linklist=1         any web page as text, through the full-text chain
+//                                                                        (linklist=1: a short or empty text also gives the page's links;
+//                                                                         linklist=always: the links whatever the text)
 //   /api/feed?url=<feed>&n=M                                             a feed's newest items (no CommaFeed needed)
 //   /api/feed?url=<feed>&id=<item id>&max=<chars>&images=1&links=1       one item of that feed as text
 //   /api                                                                 title, accounts [{id, label}], switches
@@ -32,6 +34,10 @@ const FEED_MAX_BYTES = 8 * 1024 * 1024;
 const FEED_ACCEPT = 'application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, */*;q=0.5';
 const TINY_IMAGE = 80;          // px; images no larger than this in both directions are left out
 const MAX_LINKS = 100;          // links kept per article (links=1)
+const LINKLIST_MAX = 150;       // links of a page (linklist=1)
+const LINKLIST_SHORT = 1500;    // chars: a text shorter than this (a home page, a list) also gets the page's links
+const PAGE_MAX_BYTES = 3 * 1024 * 1024;
+const PAGE_TIMEOUT_MS = 15000;
 
 /**
  * HTML -> plain text with light markers a small renderer can style: paragraphs are separated
@@ -122,6 +128,56 @@ function markLinks(html, pageUrl, links) {
     const tail = BLOCK_CLOSE.exec(inner);
     return tail ? inner.slice(0, tail.index) + mark + tail[1] : inner + mark;
   });
+}
+
+// ?linklist=1: the links of a page's own HTML as a list [{t, u}], for pages the full-text services
+// cut down to little or nothing (home pages, lists): links to the page's own site first (www.
+// counts as the same), then the others; each address once; in-page anchors, mailto:, javascript:,
+// links without text (an image only), links in scripts and comments, and the page itself left out.
+export function linkList(html, pageUrl, max = LINKLIST_MAX) {
+  html = String(html || '').replace(/<(script|style|svg|iframe|noscript|template)[\s\S]*?<\/\1\s*>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
+  const bare = (h) => h.toLowerCase().replace(/^www\./, '');
+  const noHash = (u) => u.split('#')[0];
+  let base;
+  try { base = new URL(pageUrl); } catch { return []; }
+  const own = [], other = [], seen = new Set([noHash(base.href)]);
+  const re = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
+  let m;
+  while ((m = re.exec(html)) && own.length + other.length < max * 4) {
+    const h = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[1]);
+    const href = h ? decodeEntities(h[1] ?? h[2] ?? h[3] ?? '').trim() : '';
+    if (!href || href.startsWith('#')) continue;
+    let u;
+    try { u = new URL(href, base); } catch { continue; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+    const key = noHash(u.href);
+    if (seen.has(key)) continue;
+    const t = htmlToText(m[2], 200).replace(/\s+/g, ' ').replace(/(^|\s)[#>•] /g, ' ').trim();
+    if (!t) continue;
+    seen.add(key);
+    (bare(u.hostname) === bare(base.hostname) ? own : other).push({ t, u: key });
+  }
+  return own.concat(other).slice(0, max);
+}
+
+// the page itself, fetched for its links; null when it cannot be had
+async function pageLinks(target) {
+  try {
+    const res = await fetch(target, {
+      headers: { accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'user-agent': 'Mozilla/5.0 (commafeed-opds page links)' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(PAGE_TIMEOUT_MS),
+      cf: { cacheTtl: 600, cacheEverything: true },
+    });
+    if (!res.ok) return null;
+    if (Number(res.headers.get('content-length') || 0) > PAGE_MAX_BYTES) return null;
+    const body = (await res.text()).slice(0, PAGE_MAX_BYTES);
+    const list = linkList(body, res.url || target);
+    return list.length ? list : null;
+  } catch (err) {
+    console.log(`page links failed for ${target}: ${err && err.message}`);
+    return null;
+  }
 }
 
 // ?images=1: each image becomes a "[[img:N]]" paragraph in the text, described in images[]
@@ -372,10 +428,18 @@ async function handleApiInner({ path, url, cf, c, env, ctx, request, accounts, a
     if (!c.chain.length) return json({ error: 'no full-text service configured' }, 501);
     const max = clampInt(url.searchParams.get('max'), TEXT_DEFAULT, 500, TEXT_MAX);
     const cache = typeof caches !== 'undefined' ? caches.default : null;
+    // linklist=1: the links when the text is short or missing; linklist=always: whatever the text
+    const listMode = url.searchParams.get('linklist');
+    const wantList = listMode === '1' || listMode === 'always';
     const full = await extractFullText(env, c.chain, { url: target, title: url.searchParams.get('title') || '' }, { cache, waitUntil: (p) => ctx.waitUntil(p) });
-    if (!full) return json({ error: 'no text found', url: target }, 404);
+    if (!full) {
+      const linklist = wantList ? await pageLinks(target) : null;
+      if (linklist) return json({ url: target, source: 'links', text: '', linklist });
+      return json({ error: 'no text found', url: target }, 404);
+    }
     const { text, images, links } = await textImagesLinks(full.html, target, max, want(url), ctx);
-    return json({ url: target, source: full.source, text, ...(images ? { images } : {}), ...(links ? { links } : {}) });
+    const linklist = wantList && (listMode === 'always' || text.length < LINKLIST_SHORT) ? await pageLinks(target) : null;
+    return json({ url: target, source: full.source, text, ...(images ? { images } : {}), ...(links ? { links } : {}), ...(linklist ? { linklist } : {}) });
   }
 
   if ((m = /^\/api\/mark\/(\d+)$/.exec(path))) {
